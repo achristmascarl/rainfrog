@@ -628,8 +628,7 @@ you can find other reported issues in the
 
 for bug reports and feature requests, please [create an issue](https://github.com/achristmascarl/rainfrog/issues/new/choose).
 
-please read [CONTRIBUTING.md](./CONTRIBUTING.md) before opening issues
-or creating PRs.
+please read [CONTRIBUTING.md](./CONTRIBUTING.md) before opening issues.
 
 <!-- TOC --><a name="acknowledgements"></a>
 ## acknowledgements
