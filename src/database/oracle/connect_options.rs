@@ -120,6 +120,16 @@ impl OracleConnectOptions {
     if service_name.is_empty() {
       return Err("Oracle connection URL is missing a service name".to_string());
     }
+    if let Some(query) = query {
+      let has_sslmode = query
+        .split('&')
+        .any(|param| param.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case("sslmode")));
+      if has_sslmode {
+        return Err(
+          "The sslmode URL parameter is not supported for Oracle, use --ssl-required".to_string(),
+        );
+      }
+    }
     let database = match query {
       Some(query) => format!("{service_name}?{query}"),
       None => service_name,
@@ -422,6 +432,7 @@ mod tests {
     assert!(OracleConnectOptions::from_str("oracle://user:pw@host:1521/").is_err());
     assert!(OracleConnectOptions::from_str("oracle://user:pw@host:abc/db").is_err());
     assert!(OracleConnectOptions::from_str("oracle://user:pw@:1521/db").is_err());
+    assert!(OracleConnectOptions::from_str("oracle://user:pw@host/db?SSLMODE=require").is_err());
   }
 
   #[test]
