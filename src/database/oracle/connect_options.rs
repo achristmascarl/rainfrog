@@ -4,6 +4,16 @@ use std::{
 };
 
 use color_eyre::eyre::Result;
+use percent_encoding::percent_decode_str;
+
+const URL_SCHEME: &str = "oracle://";
+
+fn decode_url_component(s: &str) -> std::result::Result<String, String> {
+  percent_decode_str(s)
+    .decode_utf8()
+    .map(|decoded| decoded.into_owned())
+    .map_err(|_| "Invalid percent-encoding in Oracle connection URL".to_string())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OracleProtocol {
@@ -55,6 +65,74 @@ impl OracleConnectOptions {
       },
       self.database.clone(),
     ))
+  }
+
+  fn from_url(url: &str) -> std::result::Result<Self, String> {
+    let rest = &url[URL_SCHEME.len()..];
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, remainder) = rest.split_at(authority_end);
+
+    let (userinfo, host_port) = match authority.rsplit_once('@') {
+      Some((userinfo, host_port)) => (Some(userinfo), host_port),
+      None => (None, authority),
+    };
+
+    let (user, password) = match userinfo {
+      Some(userinfo) => {
+        let (user, password) = match userinfo.split_once(':') {
+          Some((user, password)) => (user, Some(password)),
+          None => (userinfo, None),
+        };
+        let user = Some(decode_url_component(user)?).filter(|u| !u.is_empty());
+        let password = match password {
+          Some(password) => Some(decode_url_component(password)?).filter(|p| !p.is_empty()),
+          None => None,
+        };
+        (user, password)
+      },
+      None => (None, None),
+    };
+
+    let (host, port) = match host_port.strip_prefix('[') {
+      Some(bracketed) => {
+        let (host, after) =
+          bracketed.split_once(']').ok_or("Invalid Oracle connection URL host".to_string())?;
+        (host, after.strip_prefix(':'))
+      },
+      None => match host_port.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (host_port, None),
+      },
+    };
+    if host.is_empty() {
+      return Err("Oracle connection URL is missing a host".to_string());
+    }
+    let port = match port {
+      Some(port) => Some(port.parse().map_err(|_| "Invalid port".to_string())?),
+      None => None,
+    };
+
+    let (path, query) = match remainder.split_once('?') {
+      Some((path, query)) => (path, Some(query)),
+      None => (remainder, None),
+    };
+    let service_name = decode_url_component(path.strip_prefix('/').unwrap_or(path))?;
+    if service_name.is_empty() {
+      return Err("Oracle connection URL is missing a service name".to_string());
+    }
+    let database = match query {
+      Some(query) => format!("{service_name}?{query}"),
+      None => service_name,
+    };
+
+    Ok(OracleConnectOptions {
+      user,
+      password,
+      host: host.to_string(),
+      port,
+      database,
+      protocol: OracleProtocol::Tcp,
+    })
   }
 
   pub fn build_connection_opts(args: crate::cli::Cli) -> Result<OracleConnectOptions> {
@@ -190,7 +268,11 @@ impl FromStr for OracleConnectOptions {
   type Err = String;
 
   fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
-    let s = s.trim().trim_start_matches("jdbc:oracle:thin:").trim_start_matches("jdbc:");
+    let s = s.trim();
+    if s.get(..URL_SCHEME.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(URL_SCHEME)) {
+      return Self::from_url(s);
+    }
+    let s = s.trim_start_matches("jdbc:oracle:thin:").trim_start_matches("jdbc:");
     let easy_connect_separator = [("@//", OracleProtocol::Tcp), ("@tcps://", OracleProtocol::Tcps)]
       .into_iter()
       .filter_map(|(separator, protocol)| {
@@ -286,6 +368,60 @@ mod tests {
       opts.get_connection_string(),
       "tcps://localhost:1521/XE?wallet_location=/tmp/wallet"
     );
+  }
+
+  #[test]
+  fn test_oracle_connect_options_from_url() {
+    let opts = OracleConnectOptions::from_str("oracle://user:PaSs+~0123@host:1521/db").unwrap();
+    assert_eq!(opts.user, Some("user".to_string()));
+    assert_eq!(opts.password, Some("PaSs+~0123".to_string()));
+    assert_eq!(opts.host, "host");
+    assert_eq!(opts.port, Some(1521));
+    assert_eq!(opts.database, "db");
+    assert_eq!(opts.protocol, OracleProtocol::Tcp);
+    assert_eq!(opts.get_connection_string(), "//host:1521/db");
+  }
+
+  #[test]
+  fn test_oracle_connect_options_from_url_decodes_credentials() {
+    let opts =
+      OracleConnectOptions::from_str("oracle://us%40er:p%40ss%3A%2Fw%25rd@host:1522/XEPDB1")
+        .unwrap();
+    assert_eq!(opts.user, Some("us@er".to_string()));
+    assert_eq!(opts.password, Some("p@ss:/w%rd".to_string()));
+    assert_eq!(opts.port, Some(1522));
+    assert_eq!(opts.database, "XEPDB1");
+  }
+
+  #[test]
+  fn test_oracle_connect_options_from_url_optional_parts() {
+    let opts = OracleConnectOptions::from_str("oracle://user@host/db").unwrap();
+    assert_eq!(opts.user, Some("user".to_string()));
+    assert_eq!(opts.password, None);
+    assert_eq!(opts.port, None);
+    assert_eq!(opts.get_connection_string(), "//host:1521/db");
+
+    let opts = OracleConnectOptions::from_str("oracle://host:1521/db").unwrap();
+    assert_eq!(opts.user, None);
+    assert_eq!(opts.password, None);
+    assert_eq!(opts.host, "host");
+  }
+
+  #[test]
+  fn test_oracle_connect_options_from_url_preserves_query() {
+    let opts =
+      OracleConnectOptions::from_str("oracle://user:pw@host:1521/db?wallet_location=/tmp/wallet")
+        .unwrap();
+    assert_eq!(opts.database, "db?wallet_location=/tmp/wallet");
+    assert_eq!(opts.get_connection_string(), "//host:1521/db?wallet_location=/tmp/wallet");
+  }
+
+  #[test]
+  fn test_oracle_connect_options_from_url_invalid() {
+    assert!(OracleConnectOptions::from_str("oracle://user:pw@host:1521").is_err());
+    assert!(OracleConnectOptions::from_str("oracle://user:pw@host:1521/").is_err());
+    assert!(OracleConnectOptions::from_str("oracle://user:pw@host:abc/db").is_err());
+    assert!(OracleConnectOptions::from_str("oracle://user:pw@:1521/db").is_err());
   }
 
   #[test]
