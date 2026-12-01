@@ -23,9 +23,7 @@ open an issue using the appropriate issue template.
 
 ## Pull requests
 
-if you are tackling a complicated issue, please reach out via email
-to [carl@rainfrog.dev](mailto:carl@rainfrog.dev) or open a draft pull request
-to start a discussion before making too much progress.
+the project no longer accepts external pull requests. if you would like to contribute, please open an issue and discuss your proposed changes with the maintainers.
 
 ### Formatting
 
